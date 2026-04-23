@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Motion Detection Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background-color: #f5f7fa; }
+        .container { max-width: 1200px; margin: 0 auto; }
+        .header { text-align: center; margin-bottom: 30px; }
+        .stats-card { display: flex; justify-content: space-around; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .stat-item { text-align: center; }
+        .stat-value { font-size: 24px; font-weight: bold; color: #4CAF50; }
+        .stat-label { color: #666; font-size: 14px; }
+        .chart-container { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        #main-chart { width: 100%; height: 400px; }
+        .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 15px; }
+        .img-card { background: white; padding: 10px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .img-card img { width: 100%; height: auto; border-radius: 4px; }
+        .img-info { margin-top: 10px; font-size: 12px; color: #555; }
+        .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; gap: 12px; }
+        .btn { padding: 10px 20px; text-align: center; background: #2196F3; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 16px; }
+        .btn:hover { background: #1976D2; }
+        .run-selector { padding: 8px 12px; border-radius: 4px; border: 1px solid #ccc; font-size: 14px; min-width: 200px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Motion Detection Dashboard</h1>
+            <p id="db-status">Loading data...</p>
+        </div>
+
+        <div class="toolbar">
+            <select class="run-selector" id="run-selector" onchange="onRunChange()">
+                <option value="">Loading runs...</option>
+            </select>
+            <button class="btn" onclick="fetchData()">Refresh Data</button>
+        </div>
+
+        <div class="stats-card">
+            <div class="stat-item">
+                <div class="stat-value" id="stat-events">0</div>
+                <div class="stat-label">Total Anomalous Events</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-value" id="stat-frames">0</div>
+                <div class="stat-label">Frames Captured</div>
+            </div>
+        </div>
+
+        <div class="chart-container">
+            <div id="main-chart"></div>
+        </div>
+
+        <h2 style="color: #333;">Recent Motion Frames</h2>
+        <div class="gallery" id="image-gallery"></div>
+    </div>
+
+    <script>
+        let myChart = echarts.init(document.getElementById('main-chart'));
+        let configData = { threshold: 10000000, refresh_interval_ms: 5000, image_limit: 50 };
+        let refreshTimer = null;
+        let currentRunId = "";
+
+        async function fetchConfig() {
+            try {
+                const resp = await fetch('/api/config');
+                configData = await resp.json();
+            } catch (e) {
+                console.error('Failed to fetch config:', e);
+            }
+        }
+
+        async function fetchRuns() {
+            try {
+                const resp = await fetch('/api/runs');
+                const data = await resp.json();
+                const selector = document.getElementById('run-selector');
+                const prevValue = currentRunId;
+                selector.innerHTML = '';
+
+                if (data.runs.length === 0) {
+                    const opt = document.createElement('option');
+                    opt.value = '';
+                    opt.textContent = 'No runs found';
+                    selector.appendChild(opt);
+                    return;
+                }
+
+                // "Latest" option
+                const latestOpt = document.createElement('option');
+                latestOpt.value = '';
+                latestOpt.textContent = 'Latest run';
+                selector.appendChild(latestOpt);
+
+                data.runs.forEach(run => {
+                    const opt = document.createElement('option');
+                    opt.value = run.id;
+                    opt.textContent = 'Run ' + run.id;
+                    selector.appendChild(opt);
+                });
+
+                // Restore selection
+                if (prevValue) {
+                    selector.value = prevValue;
+                }
+            } catch (e) {
+                console.error('Failed to fetch runs:', e);
+            }
+        }
+
+        function onRunChange() {
+            currentRunId = document.getElementById('run-selector').value;
+            fetchData();
+        }
+
+        async function fetchData() {
+            try {
+                const url = currentRunId ? '/api/data/' + currentRunId : '/api/data';
+                const response = await fetch(url);
+                const data = await response.json();
+
+                if (data.error) {
+                    document.getElementById('db-status').innerText = data.error;
+                    document.getElementById('db-status').style.color = 'red';
+                    return;
+                }
+
+                document.getElementById('db-status').innerText = 'Using database: ' + data.db_used;
+                document.getElementById('db-status').style.color = '';
+                document.getElementById('stat-events').innerText = data.stats.total_events;
+                document.getElementById('stat-frames').innerText = data.stats.total_frames;
+
+                renderChart(data.diff_curve, data.events);
+                renderGallery(data.images);
+            } catch (error) {
+                console.error('Error fetching data:', error);
+            }
+        }
+
+        function renderChart(curveData, events) {
+            const times = curveData.map(item => item.time.split(' ')[1]);
+            const values = curveData.map(item => item.value);
+
+            const markAreas = events.map(ev => [
+                { name: 'Event #' + ev.id, xAxis: ev.start.split(' ')[1] },
+                { xAxis: ev.end.split(' ')[1] }
+            ]);
+
+            const option = {
+                title: { text: 'Pixel Difference Over Time', left: 'center' },
+                tooltip: { trigger: 'axis' },
+                xAxis: { type: 'category', data: times, boundaryGap: false },
+                yAxis: { type: 'value', name: 'Absolute Diff Sum' },
+                dataZoom: [{ type: 'inside', start: 0, end: 100 }, { start: 0, end: 100 }],
+                series: [{
+                    name: 'Difference',
+                    type: 'line',
+                    data: values,
+                    smooth: true,
+                    itemStyle: { color: '#2196F3' },
+                    areaStyle: {
+                        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                            { offset: 0, color: 'rgba(33,150,243,0.5)' },
+                            { offset: 1, color: 'rgba(33,150,243,0.1)' }
+                        ])
+                    },
+                    markArea: {
+                        itemStyle: { color: 'rgba(255, 173, 177, 0.4)' },
+                        data: markAreas
+                    },
+                    markLine: {
+                        data: [{ yAxis: configData.threshold, name: 'Threshold' }],
+                        lineStyle: { color: 'red', type: 'dashed' }
+                    }
+                }]
+            };
+
+            myChart.setOption(option);
+        }
+
+        function renderGallery(images) {
+            const gallery = document.getElementById('image-gallery');
+            gallery.innerHTML = '';
+
+            images.forEach(img => {
+                const card = document.createElement('div');
+                card.className = 'img-card';
+                card.innerHTML =
+                    '<img src="/' + img.path + '" alt="Motion Frame" onerror="this.src=\'https://via.placeholder.com/250x150?text=Image+Not+Found\'">' +
+                    '<div class="img-info">' +
+                    '<strong>Time:</strong> ' + img.time.split(' ')[1] + '<br>' +
+                    '<strong>Diff:</strong> ' + img.diff.toLocaleString(undefined, {maximumFractionDigits: 0}) + '<br>' +
+                    '<strong>Event Group:</strong> #' + img.group_id +
+                    '</div>';
+                gallery.appendChild(card);
+            });
+        }
+
+        // Initialize
+        fetchConfig().then(() => {
+            fetchRuns().then(() => {
+                fetchData();
+                refreshTimer = setInterval(fetchData, configData.refresh_interval_ms);
+            });
+        });
+
+        window.addEventListener('resize', function () {
+            myChart.resize();
+        });
+    </script>
+</body>
+</html>

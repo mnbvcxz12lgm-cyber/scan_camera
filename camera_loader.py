@@ -121,8 +121,6 @@ class RTSPCamera:
                             self.fps = 100 / elapsed
                         self.start_time = current_time
                 
-                # 简单的流控，避免 CPU 占用过高 (如果处理速度远慢于采集速度)
-                # time.sleep(0.001)
             except Exception as e:
                 logger.error(f"Error reading frame: {e}")
                 time.sleep(self.reconnect_interval)
